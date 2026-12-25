@@ -1,0 +1,6 @@
+*.fasl
+dev-sources.lisp
+.mcp.json
+vendored/
+.DS_Store
+almighty-deploy

@@ -1,0 +1,87 @@
+#+title: almighty-deploy
+
+A Common Lisp + =almighty-bolt= desktop application and zero-dependency core library for bootstrapping projects, provisioning fresh Ubuntu servers, and running live-streaming deploys over SSH—without manually SSHing into servers, polling, or running a custom daemon on the VPS.
+
+* Requirements
+- macOS or Windows with SBCL 2.6+
+- OpenSSH (=ssh=) with key-based auth for your target Ubuntu servers
+- =vend= (recommended) or another Common Lisp dependency manager
+
+* Dependencies
+- =almighty-deploy/core= has zero external dependencies (SBCL + ASDF/UIOP + =sb-posix=).
+- =almighty-deploy= (the desktop GUI) depends on =almighty-bolt=.
+- =almighty-deploy/tests= depends on =lisp-unit2=, =flexi-streams=, and =almighty-bolt/test-support=.
+
+Because =almighty-deploy= is intended as a reusable library, =vendored/= is gitignored following =vend='s recommendation for libraries so downstream users can manage dependencies however they prefer.
+
+For standalone use or development, we recommend vendoring dependencies with [[https://github.com/fosskers/vend][vend]]:
+
+#+begin_src sh
+cd almighty-deploy
+vend get
+#+end_src
+
+The included =.vend-registry= registers =almighty-bolt=. To develop against local checkouts of dependencies instead, create an untracked =dev-sources.lisp= in the repository root returning ASDF source-registry entries (for example =(:tree "/path/to/almighty-bolt/")=); =load-system.lisp=, =dev.lisp=, and =scripts/test.lisp= will load it automatically if present.
+
+* Running
+#+begin_src sh
+cd almighty-deploy
+vend get    # fetch dependencies into vendored/ (gitignored)
+make test   # zero-warning compile + core & headless Bolt UI tests
+make run    # opens the Almighty Deploy desktop window (main thread via run-deploy-app)
+#+end_src
+
+From Sly or an editor REPL (non-main thread):
+#+begin_src lisp
+(load "load-system.lisp")
+(almighty-deploy:open-deploy-app)
+#+end_src
+
+From terminal SBCL (main thread):
+#+begin_src lisp
+(load "load-system.lisp")
+(almighty-deploy:run-deploy-app)
+#+end_src
+
+* Architecture
+- =almighty-deploy/core= (zero external dependencies: SBCL + ASDF + UIOP + =sb-posix=)
+  - =src/util.lisp=: POSIX quoting, validation, timestamps, safe S-expression I/O
+  - =src/site.lisp=: =site= model, =~/.config/almighty-deploy/sites.sexp= registry, =deploy.sexp= loader/saver, and optional remote Cloudflare Origin cert/key path overrides
+  - =src/templates.lisp=: pure generators for =build.lisp=, =Caddyfile= (=www.<domain>= for automatic Let's Encrypt, =*.<domain>= for Cloudflare Origin certs), systemd =.service=/=.timer= units, and zero-dependency Common Lisp remote scripts (=almighty-apply-<id>= helper, =provision.lisp=, clone, =deploy.lisp=, =rollback.lisp=, =status.lisp=, and =write-file=)
+  - =src/bootstrap.lisp=: writes deployment files into a local project directory
+  - =src/runner.lisp=: async =uiop:launch-program= SSH streaming engine executing generated Lisp scripts via SBCL (=sbcl --noinform --non-interactive --no-sysinit --no-userinit --eval '(load *standard-input*)'=), with SSH agent forwarding (=-A=) for private repositories on clone/deploy, on-disk logs, and process-tree cancellation
+- =almighty-deploy= (=almighty-bolt= desktop UI)
+  - *Overview*: site summary, server health status, git-push toggle, recent jobs
+  - *Logs*: live streamed output and saved disk logs with auto-scroll-to-bottom (=:follow t=) and bounded, culled paragraph chunks for large deploy logs (full logs remain on disk)
+  - *Configuration*: full form for site settings, apt packages, env file mappings, optional remote Cloudflare Origin cert/key paths, systemd timers, and =.asd= picker
+  - *Generated Files*: live preview of every generated config and script before touching any server
+
+* Typical workflow
+1. Click *+ New Site*, enter your app ID, domain, host, git repo, and local project directory (or click *Pick .asd...*).
+2. Review the generated files under *Generated Files* and click *Write to Project* (or leave *Bootstrap project files now* checked).
+3. On a brand-new Ubuntu VPS with your SSH key installed, click *Provision*. It runs a one-line =apt-get install -y sbcl= bootstrap if SBCL is missing, pipes =provision.lisp= into SBCL over SSH to install Caddy, apt packages, UFW rules, a non-root app user, and a narrow root Lisp helper (=/usr/local/sbin/almighty-apply-<id>=) with validated =sudoers=, then clones your repository as the app user with SSH agent forwarding (=-A=) and stages Caddyfile/systemd units—streaming every line live.
+4. If your app needs env files or Cloudflare Origin certificates, configure them under *Configuration* and click *Sync Env*. Files are written atomically by a piped Common Lisp writer script with =chmod 600= (=chown caddy:caddy= for origin certs), and contents are never logged. You can also override the remote certificate/key paths if they already live on the server.
+5. Click *Deploy* (optionally running =git push= first). It fetches and builds cleanly, backs up the previous binary to =<id>.backup=, swaps atomically, validates and applies Caddyfile/systemd changes, restarts the service, polls the health URL (auto-rolling back on failure), and runs your optional post-deploy hook.
+6. Use *Status*, *Live Logs* (=journalctl -f=), and *Rollback* anytime from the top bar.
+
+* Example site entry
+#+begin_src lisp
+(:id "my-app"
+ :name "My App"
+ :project-dir "/path/to/my-app/"
+ :repo "git@github.com:your-user/my-app.git"
+ :branch "master"
+ :host "YOUR_VPS_IP"
+ :provision-user "root"
+ :app-user "deploy"
+ :domain "example.com"
+ :port 5000
+ :tls-mode :letsencrypt
+ :build-system :sbcl
+ :post-deploy "")
+#+end_src
+
+For Cloudflare Origin TLS, set =:tls-mode :cloudflare-origin= along with =:origin-cert-path= / =:origin-key-path= (and optionally =:origin-cert-remote-path= / =:origin-key-remote-path=).
+
+* License
+MIT — see [[file:LICENSE][LICENSE]].
