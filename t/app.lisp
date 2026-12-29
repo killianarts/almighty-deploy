@@ -5,6 +5,8 @@
                     (#:bolt-app #:almighty-bolt/app)
                     (#:m #:almighty-bolt/machine)
                     (#:fake #:almighty-bolt/test-support/fake-context)
+                    (#:scr #:almighty-bolt/test-support/screen)
+                    (#:checks #:almighty-bolt/test-support/style-checks)
                     (#:s #:almighty-deploy/site)
                     (#:r #:almighty-deploy/runner)
                     (#:ui-state #:almighty-deploy/ui/state)
@@ -12,30 +14,19 @@
 
 (in-package #:almighty-deploy/t/app)
 
-(defstruct (screen (:constructor %make-screen (app context list)))
-  app context list)
-
-(defun draw (screen)
-  (core:settle-frame (screen-app screen) (screen-context screen) (screen-list screen)))
-
-(defun open-test-app (&key (initial-sites '()) initial-state)
+(defun open-test-app (&key (initial-sites '()) initial-state theme)
   (let* ((kept (core:make-kept-state))
          (instance (core:with-kept-state (kept)
                      (bolt-app:make-app-instance
                       (lambda () (ui:make-app :initial-sites initial-sites
-                                              :initial-state initial-state)))))
-         (screen (%make-screen instance
-                               (fake:make-fake-context :width 1200f0 :height 900f0)
-                               (core:make-display-list :capacity 65536))))
-    (draw screen)
-    (values screen
-            kept
-            (m:make-session :app (lambda () (screen-app screen))
-                            :deliver (lambda (event)
-                                       (core:handle-event (screen-app screen) event)
-                                       (draw screen))
-                            :settle (lambda () (dotimes (i 4) (draw screen)))
-                            :on-main #'funcall))))
+                                              :initial-state initial-state
+                                              :theme theme)))))
+         (screen (scr:%make-screen instance
+                                   (fake:make-fake-context :width 1200f0 :height 900f0)
+                                   (core:make-display-list :capacity 65536)
+                                   kept)))
+    (scr:draw screen)
+    (values screen kept (scr:screen-session screen))))
 
 (defun make-temp-dir (prefix)
   (let ((dir (merge-pathnames
@@ -126,12 +117,12 @@
              (let ((deadline (+ (get-internal-real-time) (* 5 internal-time-units-per-second))))
                (loop :while (and (r:job-running-p job)
                                  (< (get-internal-real-time) deadline))
-                     :do (draw screen)
+                     :do (scr:draw screen)
                          (sleep 0.02)))
              (when (and (r:job-thread job) (sb-thread:thread-alive-p (r:job-thread job)))
                (sb-thread:join-thread (r:job-thread job) :timeout 2))
-             (draw screen)
-             (draw screen)
+             (scr:draw screen)
+             (scr:draw screen)
              (let ((scroll-node (m:find-node session :id :log-tail-scroll)))
                (assert-true scroll-node)
                (let* ((offset (getf (bolt:node-state scroll-node) :offset))
@@ -166,7 +157,7 @@
            (multiple-value-bind (screen kept session)
                (open-test-app :initial-state app-state)
              (declare (ignore kept))
-             (draw screen)
+             (scr:draw screen)
              (let ((scroll-node (m:find-node session :id :log-tail-scroll))
                    (trunc-node (m:find-node session :id :log-truncation-label)))
                (assert-true scroll-node)
@@ -184,4 +175,208 @@
                                      chunk-texts))
                  (assert-true (search "==> DEPLOY OK (biglog)" text))
                  (assert-false (search "compile line 1:" text))))))
+      (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))
+
+;;; The themes the app promises to work in, as named in the theme dropdown.
+
+(defparameter +themes+
+  '((:almighty . "Almighty")
+    (:almighty-dark . "Almighty Dark")
+    (:almighty-lisp . "Almighty Lisp")))
+
+(defun page-color (screen)
+  "The color of the first thing SCREEN draws, which is the window's background."
+  (seventh (first (scr:commands-of screen))))
+
+(defun theme-background (name)
+  (bolt:theme-color :background (bolt:find-theme name)))
+
+(define-test almighty-themes-are-readable ()
+  (loop :for (theme) :in +themes+
+        :do (checks:check-theme theme :almighty)
+            (bolt:with-theme (theme)
+              (dolist (surface '(:panel :background))
+                (let ((ground (bolt:theme-color surface)))
+                  (dolist (words '(:text :dim-text))
+                    (assert-true (>= (bolt:contrast-ratio (bolt:theme-color words) ground) 4.5d0)
+                                 theme surface words))
+                  (dolist (kind '(:ok :live :danger))
+                    (let ((color (ui:status-color kind ground)))
+                      (assert-true (>= (bolt:contrast-ratio color ground) 4.5d0)
+                                   theme surface kind)
+                      ;; A status keeps its own color rather than falling back to the text's.
+                      (assert-false (eql color (bolt:theme-color :text))
+                                    theme surface kind))))))))
+
+(define-test job-row-dots-read-on-the-row-face ()
+  (let ((cfg-dir (make-temp-dir "almighty-deploy-ui-dots")))
+    (unwind-protect
+         (let* ((s:*config-dir* cfg-dir)
+                (site (s:make-site :id "dot-site" :name "Dot Site" :domain "dot.example.com"))
+                (app-state (ui-state:make-app-state :sites (list site)))
+                (job (r:run-streaming-command "dot-site" :deploy "Dot job"
+                                              (list "sh" "-c" "exit 1"))))
+           (ui-state:select-site app-state "dot-site")
+           (ui-state:add-job app-state job)
+           (sb-thread:join-thread (r:job-thread job) :timeout 5)
+           (loop :for (theme) :in +themes+
+                 :do (setf (ui-state:state-theme app-state) theme)
+                     (multiple-value-bind (screen kept) (open-test-app :initial-state app-state)
+                       (declare (ignore kept))
+                       (let* ((dot (intern (format nil "JOB-~a-DOT" (r:job-id job)) :keyword))
+                              ;; What is drawn in the dot's box, last on top: the dot itself.
+                              (color (seventh (first (last (scr:commands-over screen dot)))))
+                              ;; The first face drawn in the row is what the dot is seen against.
+                              (row (intern (format nil "JOB-~a" (r:job-id job)) :keyword))
+                              (faces (scr:of-kind core:+command-rounded-gradient+
+                                                  (scr:commands-over screen row))))
+                         (assert-true faces theme)
+                         (loop :for face :in faces
+                               :do (assert-true (>= (bolt:contrast-ratio color (seventh face)) 4.5d0)
+                                                theme color (seventh face)))))))
+      (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))
+
+(define-test almighty-lisp-is-the-default-and-themes-switch ()
+  (let ((cfg-dir (make-temp-dir "almighty-deploy-ui-theme")))
+    (unwind-protect
+         (let ((s:*config-dir* cfg-dir))
+           (assert-eq :almighty-lisp (bolt:theme-name (bolt:window-theme :light)))
+           (assert-eq :almighty-lisp (bolt:theme-name (bolt:window-theme :dark)))
+           (multiple-value-bind (screen kept session) (open-test-app :initial-sites '())
+             (declare (ignore kept))
+             (assert-eql (theme-background :almighty-lisp) (page-color screen))
+             (loop :for (theme . label) :in +themes+
+                   :do (m:set-value session label :id :theme-dropdown)
+                       (scr:draw screen)
+                       (assert-eql (theme-background theme) (page-color screen) theme))))
+      (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))
+
+(defun assert-square-and-unblurred (screen where)
+  (loop :for (kind nil nil nil nil radius) :in (scr:commands-of screen)
+        :do (assert-false (= kind core:+command-shadow+) where)
+            (when (or (= kind core:+command-rounded-rect+)
+                      (= kind core:+command-rounded-gradient+)
+                      (> kind core:+command-rounded-stroke+))
+              (assert-true (zerop radius) where kind radius))))
+
+(define-test every-view-is-square-and-unblurred ()
+  (let ((cfg-dir (make-temp-dir "almighty-deploy-ui-square")))
+    (unwind-protect
+         (let* ((s:*config-dir* cfg-dir)
+                (site (s:make-site :id "square-site"
+                                   :name "Square Site"
+                                   :host "203.0.113.88"
+                                   :domain "square.example.com"))
+                (app-state (ui-state:make-app-state :sites (list site)))
+                (job (r:run-streaming-command "square-site" :deploy "Square job"
+                                              (list "sh" "-c" "echo done"))))
+           (ui-state:select-site app-state "square-site")
+           (ui-state:add-job app-state job)
+           ;; A status and a job, so that the status dots are drawn.
+           (ui-state:record-status app-state "square-site" (list :active-state "active"))
+           (sb-thread:join-thread (r:job-thread job) :timeout 5)
+           (dolist (theme (mapcar #'car +themes+))
+             (setf (ui-state:state-theme app-state) theme)
+             (dolist (tab '(:overview :logs :config :files))
+               (setf (ui-state:state-active-tab app-state) tab)
+               (multiple-value-bind (screen kept) (open-test-app :initial-state app-state)
+                 (declare (ignore kept))
+                 (scr:draw screen)
+                 (assert-square-and-unblurred screen (list theme tab))))))
+      (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))
+
+(defun invalid-p (session id)
+  (let ((node (m:find-node session :id id)))
+    (assert-true node id)
+    (and node (getf (bolt:node-state node) :invalid))))
+
+(define-test rejected-fields-are-marked-invalid ()
+  (let ((cfg-dir (make-temp-dir "almighty-deploy-ui-invalid")))
+    (unwind-protect
+         (let ((s:*config-dir* cfg-dir))
+           (multiple-value-bind (screen kept session) (open-test-app :initial-sites '())
+             (declare (ignore kept))
+             (click-id screen session :new-site-btn)
+             ;; A blank form is not marked before it is submitted.
+             (assert-false (invalid-p session :ns-id))
+             (assert-false (invalid-p session :ns-domain))
+             (m:set-value session "bad host" :id :ns-host)
+             (click-id screen session :ns-create-btn)
+             (assert-true (m:find-node session :id :ns-error-text))
+             (assert-true (invalid-p session :ns-id))
+             (assert-true (invalid-p session :ns-host))
+             (assert-true (invalid-p session :ns-domain))
+             (assert-false (invalid-p session :ns-branch))
+             ;; A mark goes as soon as its field is right.
+             (m:set-value session "good-site" :id :ns-id)
+             (assert-false (invalid-p session :ns-id))
+             (m:set-value session "203.0.113.9" :id :ns-host)
+             (m:set-value session "good.example.com" :id :ns-domain)
+             (click-id screen session :ns-create-btn)
+             (assert-equal 1 (length (s:load-registry)))
+             ;; An ID that is taken is marked too.
+             (click-id screen session :new-site-btn)
+             (m:set-value session "good-site" :id :ns-id)
+             (m:set-value session "other.example.com" :id :ns-domain)
+             (click-id screen session :ns-create-btn)
+             (assert-true (invalid-p session :ns-id))
+             (click-id screen session :ns-cancel-btn)
+             ;; The configuration tab marks what saving rejected.
+             (m:set-value session "Configuration" :id :detail-tabs)
+             (m:set-value session "bad domain" :id :cfg-domain)
+             (click-id screen session :config-save-btn)
+             (assert-true (invalid-p session :cfg-domain))
+             (assert-false (invalid-p session :cfg-host))))
+      (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))
+
+(define-test config-validation-and-scrollbar-drag ()
+  (let ((cfg-dir (make-temp-dir "almighty-deploy-ui-cfgdrag")))
+    (unwind-protect
+         (let* ((s:*config-dir* cfg-dir)
+                (site (s:make-site :id "drag-site"
+                                   :name "Drag Site"
+                                   :repo "https://github.com/example/drag.git"
+                                   :host "203.0.113.77"
+                                   :domain "drag.example.com"
+                                   :port 4000))
+                (logs-dir (s:site-logs-dir "drag-site"))
+                (log-file (merge-pathnames "20261228-000000-deploy.log" logs-dir))
+                (app-state (ui-state:make-app-state :sites (list site))))
+           (ensure-directories-exist logs-dir)
+           (with-open-file (out log-file :direction :output :if-exists :supersede :external-format :utf-8)
+             (loop :for i :from 1 :to 400
+                   :do (format out "step ~d: building drag-site module~%" i))
+             (format out "==> DEPLOY OK (drag-site)~%"))
+           (ui-state:select-site app-state "drag-site")
+           (setf (ui-state:state-active-tab app-state) :config)
+           (multiple-value-bind (screen kept session)
+               (open-test-app :initial-state app-state)
+             (declare (ignore kept))
+             ;; Invalid port marks field invalid and saving surfaces error
+             (m:set-value session "99999" :id :cfg-port)
+             (let ((port-node (m:find-node session :id :cfg-port)))
+               (assert-true port-node)
+               (assert-true (getf (bolt:node-state port-node) :invalid)))
+             (click-id screen session :config-save-btn)
+             (assert-true (m:find-node session :id :config-error-text))
+             ;; Valid port clears invalid state and saves cleanly
+             (m:set-value session "5055" :id :cfg-port)
+             (let ((port-node (m:find-node session :id :cfg-port)))
+               (assert-false (getf (bolt:node-state port-node) :invalid)))
+             (click-id screen session :config-save-btn)
+             (assert-false (scr:node-of screen :config-error-text))
+             (assert-equal 5055 (s:site-port (first (s:load-registry))))
+             ;; Switch to logs and drag the scrollbar thumb up from the bottom
+             (setf (ui-state:state-saved-log-path app-state) (namestring (probe-file log-file))
+                   (ui-state:state-active-tab app-state) :logs)
+             (scr:draw screen)
+             (scr:draw screen)
+             (let ((initial-offset (scr:offset-of screen :log-tail-scroll)))
+               (assert-true (and (numberp initial-offset) (plusp initial-offset)))
+               (destructuring-bind (x y w h) (scr:box-of screen :log-tail-scroll)
+                 (declare (ignore y))
+                 (let ((end-y (scr:drag-in screen :log-tail-scroll (- (+ x w) 4) (- h 14) 14)))
+                   (scr:pointer screen :up (- (+ x w) 4) end-y :button 0)))
+               (let ((after-offset (scr:offset-of screen :log-tail-scroll)))
+                 (assert-true (< after-offset (* 0.5d0 initial-offset)) initial-offset after-offset)))))
       (uiop:delete-directory-tree cfg-dir :validate t :if-does-not-exist :ignore))))

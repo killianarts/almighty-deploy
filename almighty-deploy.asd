@@ -24,7 +24,7 @@
   :license "MIT"
   :pathname "src"
   :serial t
-  :depends-on ("almighty-deploy/core" "almighty-bolt")
+  :depends-on ("almighty-deploy/core" "almighty-bolt" "almighty-bolt-almighty")
   :components ((:module "ui"
                 :serial t
                 :components ((:file "state")

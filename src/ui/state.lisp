@@ -38,6 +38,7 @@
            #:state-sites
            #:state-selected-id
            #:state-active-tab
+           #:state-theme
            #:state-preview-file-index
            #:state-jobs
            #:state-selected-job-id
@@ -230,6 +231,7 @@
   (sites '() :type list)
   (selected-id nil)
   (active-tab :overview :type keyword)
+  (theme nil)
   (preview-file-index 0 :type integer)
   (jobs '() :type list)
   (selected-job-id nil)

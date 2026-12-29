@@ -5,11 +5,11 @@ A Common Lisp + =almighty-bolt= desktop application and zero-dependency core lib
 * Requirements
 - macOS or Windows with SBCL 2.6+
 - OpenSSH (=ssh=) with key-based auth for your target Ubuntu servers
-- =vend= (recommended) or another Common Lisp dependency manager
+- =vend= 0.4+ (recommended) or another Common Lisp dependency manager
 
 * Dependencies
 - =almighty-deploy/core= has zero external dependencies (SBCL + ASDF/UIOP + =sb-posix=).
-- =almighty-deploy= (the desktop GUI) depends on =almighty-bolt=.
+- =almighty-deploy= (the desktop GUI) depends on =almighty-bolt= and =almighty-bolt-almighty= (optional design systems such as =almighty-bolt-aqua=, =almighty-bolt-genera=, =almighty-bolt-system-6=, and =almighty-bolt-prototype= can also be loaded and picked live from the top bar or =View= menu).
 - =almighty-deploy/tests= depends on =lisp-unit2=, =flexi-streams=, and =almighty-bolt/test-support=.
 
 Because =almighty-deploy= is intended as a reusable library, =vendored/= is gitignored following =vend='s recommendation for libraries so downstream users can manage dependencies however they prefer.
@@ -21,7 +21,7 @@ cd almighty-deploy
 vend get
 #+end_src
 
-The included =.vend-registry= registers =almighty-bolt=. To develop against local checkouts of dependencies instead, create an untracked =dev-sources.lisp= in the repository root returning ASDF source-registry entries (for example =(:tree "/path/to/almighty-bolt/")=); =load-system.lisp=, =dev.lisp=, and =scripts/test.lisp= will load it automatically if present.
+The included =.vend-registry= registers =almighty-bolt= and =almighty-bolt-almighty=. To develop against local checkouts of dependencies instead, create an untracked =dev-sources.lisp= in the repository root returning ASDF source-registry entries (for example =(:tree "/path/to/almighty-bolt/")=); =load-system.lisp=, =dev.lisp=, and =scripts/test.lisp= will load it automatically if present.
 
 * Running
 #+begin_src sh
@@ -50,10 +50,12 @@ From terminal SBCL (main thread):
   - =src/templates.lisp=: pure generators for =build.lisp=, =Caddyfile= (=www.<domain>= for automatic Let's Encrypt, =*.<domain>= for Cloudflare Origin certs), systemd =.service=/=.timer= units, and zero-dependency Common Lisp remote scripts (=almighty-apply-<id>= helper, =provision.lisp=, clone, =deploy.lisp=, =rollback.lisp=, =status.lisp=, and =write-file=)
   - =src/bootstrap.lisp=: writes deployment files into a local project directory
   - =src/runner.lisp=: async =uiop:launch-program= SSH streaming engine executing generated Lisp scripts via SBCL (=sbcl --noinform --non-interactive --no-sysinit --no-userinit --eval '(load *standard-input*)'=), with SSH agent forwarding (=-A=) for private repositories on clone/deploy, on-disk logs, and process-tree cancellation
-- =almighty-deploy= (=almighty-bolt= desktop UI)
-  - *Overview*: site summary, server health status, git-push toggle, recent jobs
-  - *Logs*: live streamed output and saved disk logs with auto-scroll-to-bottom (=:follow t=) and bounded, culled paragraph chunks for large deploy logs (full logs remain on disk)
-  - *Configuration*: full form for site settings, apt packages, env file mappings, optional remote Cloudflare Origin cert/key paths, systemd timers, and =.asd= picker
+- =almighty-deploy= (=almighty-bolt= 0.4 desktop UI)
+  - *Design systems & themes*: drawn in =:almighty-lisp= by default (square glossy faces on a blue page, whether the system is light or dark), with a theme switcher in the top bar and =View= menu for every loaded theme, including =:almighty= and =:almighty-dark= (pass =:theme= to =open-deploy-app= / =run-deploy-app= to pick an initial theme)
+  - *Native menus & shortcuts*: =Site=, =Actions=, and =View= menu-bar menus with platform shortcuts (=New Site...=, =Save Configuration=, =Deploy=, =Check Status=, tab switching, and theme switching)
+  - *Overview*: site summary with monospace technical values, server health status dot, =:style :tick= git-push toggle, and clickable recent job rows
+  - *Logs*: live streamed output and saved disk logs on a flat framed surface with auto-scroll-to-bottom (=:follow t=), draggable scrollbar thumb, and bounded, culled paragraph chunks for large deploy logs (full logs remain on disk)
+  - *Configuration*: accessible labelled form (=:labelled-by=), live port validation (=:invalid=), compact centered port fields, dashed section dividers, apt packages, env file mappings, optional remote Cloudflare Origin cert/key paths, systemd timers, and =.asd= picker
   - *Generated Files*: live preview of every generated config and script before touching any server
 
 * Typical workflow
